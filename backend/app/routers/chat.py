@@ -1,3 +1,5 @@
+import logging
+import traceback
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.database import get_db
@@ -6,6 +8,7 @@ from app.schemas import ChatRequest, ChatResponse
 from app.auth import get_current_student
 from app.services.claude_service import claude_service
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 
@@ -16,17 +19,23 @@ def ask_question(
     current_user: User = Depends(get_current_student)
 ):
     """Ask a question to the course AI TA (student only)"""
+    
+    logger.info(f"Received chat request from user {current_user.id} for course {chat_request.course_id}")
+    logger.info(f"Question: {chat_request.question[:100]}...")
 
     # Verify course is published
     course = db.query(Course).filter(Course.id == chat_request.course_id).first()
     if not course:
+        logger.error(f"Course {chat_request.course_id} not found")
         raise HTTPException(status_code=404, detail="Course not found")
 
     if not course.is_published:
+        logger.warning(f"Course {chat_request.course_id} is not published")
         raise HTTPException(status_code=403, detail="Course not available")
 
     # Generate answer using Claude
     try:
+        logger.info(f"Calling Claude service to generate answer...")
         result = claude_service.generate_answer(
             question=chat_request.question,
             course_id=chat_request.course_id,
@@ -67,4 +76,6 @@ def ask_question(
         )
 
     except Exception as e:
+        logger.error(f"Error in chat endpoint: {str(e)}")
+        logger.error(f"Full traceback: {traceback.format_exc()}")
         raise HTTPException(status_code=500, detail=f"Error generating answer: {str(e)}")

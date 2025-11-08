@@ -6,13 +6,13 @@ class Settings(BaseSettings):
     """Application settings"""
 
     # API Keys
-    anthropic_api_key: str
+    openai_api_key: str
 
     # Database
     database_url: str = "sqlite:///./ai_ta.db"
 
     # JWT
-    secret_key: str
+    secret_key: str = "default-secret-key-change-in-production"
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
 

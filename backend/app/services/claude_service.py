@@ -1,29 +1,39 @@
 import json
+import logging
+import traceback
 from typing import List, Dict, Any, Tuple
-from anthropic import Anthropic
+from openai import OpenAI
 from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.services.rag import rag_service
 from app.services.prompts import prompt_templates
 from app.models import Course, Question, CoverageGap, Material
 
+logger = logging.getLogger(__name__)
 settings = get_settings()
 
 
 class ClaudeService:
-    """Service for Claude AI interactions"""
+    """Service for GPT AI interactions (kept name for compatibility)"""
 
     def __init__(self):
-        self.client = Anthropic(api_key=settings.anthropic_api_key)
-        self.model = "claude-3-5-sonnet-20241022"
+        api_key = settings.openai_api_key
+        logger.info(f"Initializing GPT service with API key: {api_key[:15]}..." if api_key else "No API key found!")
+        
+        if not api_key or api_key in ["your_openai_api_key_here", "your_claude_api_key_here"]:
+            logger.error("OpenAI API key is not set or is still the placeholder value!")
+            logger.error("Please set OPENAI_API_KEY in your .env file")
+        
+        self.client = OpenAI(api_key=api_key)
+        self.model = "gpt-4o-mini"  # Using GPT-4o-mini for cost efficiency
+        logger.info(f"GPT service initialized with model: {self.model}")
 
     def detect_policy_violation(self, question: str, course_policies: Dict[str, Any]) -> Tuple[bool, str]:
         """
         Check if question violates academic integrity policies
         Returns (is_violation, reason)
         """
-        check_prompt = f"""
-Analyze this student question for potential academic integrity violations:
+        check_prompt = f"""Analyze this student question for potential academic integrity violations:
 
 Question: "{question}"
 
@@ -35,17 +45,20 @@ Course policies:
 Does this question ask for something that violates academic integrity?
 Consider phrases like: "solve this for me", "write the code", "what's the answer to question X", "help with exam"
 
-Respond with JSON: {{"is_violation": true/false, "reason": "explanation if violation"}}
-"""
+Respond with JSON: {{"is_violation": true/false, "reason": "explanation if violation"}}"""
 
         try:
-            response = self.client.messages.create(
+            response = self.client.chat.completions.create(
                 model=self.model,
+                messages=[
+                    {"role": "system", "content": "You are a policy violation detector. Respond only with valid JSON."},
+                    {"role": "user", "content": check_prompt}
+                ],
                 max_tokens=200,
-                messages=[{"role": "user", "content": check_prompt}]
+                temperature=0.3
             )
 
-            result = json.loads(response.content[0].text)
+            result = json.loads(response.choices[0].message.content)
             return result.get("is_violation", False), result.get("reason", "")
         except:
             # If parsing fails, be conservative and don't flag as violation
@@ -110,16 +123,21 @@ Respond with JSON: {{"is_violation": true/false, "reason": "explanation if viola
         else:
             user_prompt = prompt_templates.create_student_prompt(question, context, simplified)
 
-        # Call Claude
+        # Call GPT
         try:
-            response = self.client.messages.create(
+            logger.info(f"Making API call to GPT model: {self.model}")
+            response = self.client.chat.completions.create(
                 model=self.model,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt}
+                ],
                 max_tokens=2000,
-                system=system_prompt,
-                messages=[{"role": "user", "content": user_prompt}]
+                temperature=0.7
             )
+            logger.info(f"GPT API call successful, response received")
 
-            answer = response.content[0].text
+            answer = response.choices[0].message.content
 
             # Extract sources
             sources = [
@@ -143,6 +161,8 @@ Respond with JSON: {{"is_violation": true/false, "reason": "explanation if viola
             }
 
         except Exception as e:
+            logger.error(f"Error calling GPT API: {str(e)}")
+            logger.error(f"Full traceback: {traceback.format_exc()}")
             raise Exception(f"Error generating answer: {str(e)}")
 
     def generate_follow_ups(self, question: str, persona: str) -> List[str]:
@@ -181,13 +201,17 @@ Respond with JSON: {{"is_violation": true/false, "reason": "explanation if viola
         prompt = prompt_templates.create_coverage_check_prompt(question_texts, material_names)
 
         try:
-            response = self.client.messages.create(
+            response = self.client.chat.completions.create(
                 model=self.model,
+                messages=[
+                    {"role": "system", "content": "You are an educational content analyzer."},
+                    {"role": "user", "content": prompt}
+                ],
                 max_tokens=1500,
-                messages=[{"role": "user", "content": prompt}]
+                temperature=0.5
             )
 
-            analysis = response.content[0].text
+            analysis = response.choices[0].message.content
 
             # Store gaps in database
             # (Simplified - in production, parse Claude's response more carefully)
@@ -226,14 +250,18 @@ Respond with JSON: {{"is_violation": true/false, "reason": "explanation if viola
         prompt = prompt_templates.create_summarizer_prompt(material_text, material.material_type)
 
         try:
-            response = self.client.messages.create(
+            response = self.client.chat.completions.create(
                 model=self.model,
+                messages=[
+                    {"role": "system", "content": "You are an educational content summarizer. Respond only with valid JSON."},
+                    {"role": "user", "content": prompt}
+                ],
                 max_tokens=2000,
-                messages=[{"role": "user", "content": prompt}]
+                temperature=0.5
             )
 
             # Parse JSON response
-            result = json.loads(response.content[0].text)
+            result = json.loads(response.choices[0].message.content)
 
             # Update material with study pack
             material.summary = result.get("summary", "")
@@ -253,14 +281,18 @@ Respond with JSON: {{"is_violation": true/false, "reason": "explanation if viola
         prompt = prompt_templates.create_syllabus_extraction_prompt(syllabus_text)
 
         try:
-            response = self.client.messages.create(
+            response = self.client.chat.completions.create(
                 model=self.model,
+                messages=[
+                    {"role": "system", "content": "You are a syllabus parser. Extract structured information and respond only with valid JSON."},
+                    {"role": "user", "content": prompt}
+                ],
                 max_tokens=1000,
-                messages=[{"role": "user", "content": prompt}]
+                temperature=0.3
             )
 
             # Parse JSON response
-            fields = json.loads(response.content[0].text)
+            fields = json.loads(response.choices[0].message.content)
 
             # Update course
             course = db.query(Course).filter(Course.id == course_id).first()

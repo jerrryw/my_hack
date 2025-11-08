@@ -1,3 +1,4 @@
+import logging
 import numpy as np
 from typing import List, Dict, Any
 from sqlalchemy.orm import Session
@@ -5,12 +6,15 @@ from sqlalchemy import and_
 from app.models import MaterialChunk, Material
 from app.services.ingestion import ingestion_service
 
+logger = logging.getLogger(__name__)
+
 
 class RAGService:
     """Retrieval-Augmented Generation service"""
 
     def __init__(self):
         self.top_k = 5  # Number of chunks to retrieve
+        logger.info("RAG Service initialized")
 
     def cosine_similarity(self, vec1: List[float], vec2: List[float]) -> float:
         """Calculate cosine similarity between two vectors"""
@@ -28,19 +32,29 @@ class RAGService:
         """
         Retrieve most relevant chunks for a query, filtered by course_id
         """
+        logger.info(f"Retrieving relevant chunks for course {course_id}, query: {query[:50]}...")
+        
         if top_k is None:
             top_k = self.top_k
 
-        # Generate query embedding
-        query_embedding = ingestion_service.embedding_model.encode([query])[0].tolist()
+        try:
+            # Generate query embedding
+            logger.info("Generating query embedding...")
+            query_embedding = ingestion_service.embedding_model.encode([query])[0].tolist()
+            logger.info(f"Query embedding generated, dimension: {len(query_embedding)}")
 
-        # Get all chunks for this course
-        chunks = db.query(MaterialChunk).filter(
-            MaterialChunk.course_id == course_id
-        ).all()
+            # Get all chunks for this course
+            chunks = db.query(MaterialChunk).filter(
+                MaterialChunk.course_id == course_id
+            ).all()
+            logger.info(f"Found {len(chunks)} chunks for course {course_id}")
 
-        if not chunks:
-            return []
+            if not chunks:
+                logger.warning(f"No chunks found for course {course_id}")
+                return []
+        except Exception as e:
+            logger.error(f"Error in RAG retrieval: {str(e)}")
+            raise
 
         # Calculate similarity for each chunk
         chunk_scores = []
@@ -52,6 +66,7 @@ class RAGService:
         # Sort by similarity and get top k
         chunk_scores.sort(key=lambda x: x[1], reverse=True)
         top_chunks = chunk_scores[:top_k]
+        logger.info(f"Top {len(top_chunks)} chunks retrieved with scores: {[f'{score:.3f}' for _, score in top_chunks]}")
 
         # Format results with metadata
         results = []

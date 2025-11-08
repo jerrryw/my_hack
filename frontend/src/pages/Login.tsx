@@ -19,6 +19,10 @@ export default function Login() {
 
     try {
       const { data: tokenData } = await api.login(email, password)
+      
+      // Store token BEFORE calling getCurrentUser so the interceptor can use it
+      localStorage.setItem('token', tokenData.access_token)
+      
       const { data: userData } = await api.getCurrentUser()
 
       setAuth(userData, tokenData.access_token)
